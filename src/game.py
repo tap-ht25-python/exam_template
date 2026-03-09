@@ -1,6 +1,7 @@
-import grid
-from player import Player
-import pickups
+from . import grid, pickups
+from .player import Player
+
+# Starta spelet genom att köra `python -m src.game` i terminalen.
 
 MOVE = {
     "w": (0, -1),
@@ -10,135 +11,171 @@ MOVE = {
 }
 
 QUIT = {"q", "x"}
-
-Print_Info = {"i"}
-
-# TODO: flytta denna till en annan fil
-def print_status(game_grid, player, score):
-    """Visa spelvärlden och antal poäng."""
-    print("--------------------------------------")
-    print ("Round " + str(player.rounds))
-    print(f"You have {score} points.")
-    print(str(player.graceperiod))
-    print(game_grid)
-
-def spawn_exit():
-    print ("TODO: Spawn exit")
-
-def show_inventory(player):
-    if not player.inventory:
-        print("Inventory is empty.")
-    elif player.fruktsallad:
-        print("You made frukstallad with:", ", ".join(item.name for item in player.inventory))
-    else:
-        print("Inventory:", ", ".join(item.name for item in player.inventory))
-        print(player.fruktsallad)
-
-def try_move(player, g, dx, dy):
-    """Attempts to move player; returns a message string (or None)."""
-
-    steps = max(abs(dx),abs(dy))
-    step_x = dx // steps
-    step_y = dy // steps
-
-    moved = False
-
-    for _ in range(steps):
-        if not player.can_move(step_x, step_y, g):
-            break
-        # move
-        player.move(step_x, step_y)
-        moved = True
-
-    if not moved:
-        return False, "Path Blocked"
-
-    # pick up ONLY on final position
-    final_x, final_y = player.pos_x, player.pos_y
-    maybe_item = g.get(final_x, final_y)
-
-    # pickup
-    if isinstance(maybe_item, pickups.Item):
-        player.inventory.append(maybe_item)
-        """if maybe_item.originalplaced:
-            originalpickups -= 1
-            if originalpickups == 0:
-                print("Spawn_Exit()")"""
-        g.clear(final_x, final_y)
-        return True, f"You found a {maybe_item.name}, +{maybe_item.value} points."
-
-    return True, None
-
-def handle_command(cmd, player, g):
-    """
-    Handles one command.
-    Returns (should_quit: bool, message: str|None)
-    """
-    if cmd in QUIT:
-        return True, None, False
-
-    """Jump"""
-    if len(cmd)==2 and cmd[0]=="j" and cmd[1] in MOVE:
-        dx,dy = MOVE[cmd[1]]
-        dx *= 2
-        dy *= 2
-        did_move, msg = try_move(player, g, dx, dy)
-        return False, msg, did_move
-
-    """Normal move"""
-    if cmd in MOVE:
-        dx, dy = MOVE[cmd]
-        did_move, msg = try_move(player, g, dx, dy)
-        return False, msg, did_move
-
-    # other commands (examples)
-    if cmd == "i":
-        show_inventory(player)
-        return False, None, False
-
-    if cmd == "h":
-        print("Commands: WASD move, I inventory, Q/X quit")
-        return False, None, False
-
-    return False, "Unknown command", False
+HELP_TEXT = "Commands: WASD move, J+WASD jump, I inventory, H help, Q quit"
 
 
-""" Setup """
-g = grid.Grid()
-g.make_walls()
+class Game:
+    def __init__(self, game_grid=None, player=None, setup=True, required_fruits=None):
+        self.grid = game_grid if game_grid is not None else grid.Grid()
+        self.required_fruits = required_fruits if required_fruits is not None else pickups.FRUIT_NAMES
+        self.player = player
+        self.won = False
 
-g.random_walls(0.20, 400)
+        if setup:
+            self.setup_world()
+        elif self.player is not None:
+            self.grid.set_player(self.player)
 
-x, y = g.get_mid()
-x, y = g.find_empty_near(x, y)
-player = Player(x, y)
-g.set_player(player)
-score = player.get_score()
+    def setup_world(self):
+        self.grid.make_walls()
+        self.grid.random_walls(0.20, 400)
 
-pickups.randomize(g)
-originalpickups = len(pickups.pickups)
+        start_x, start_y = self.grid.get_mid()
+        start_position = self.grid.find_empty_near(start_x, start_y)
+        if start_position is None:
+            raise RuntimeError("Could not find a valid starting position.")
 
-""" --- main loop ---"""
-print_status(g, player, score)
+        self.player = Player(start_position[0], start_position[1])
+        self.grid.set_player(self.player)
 
-while True:
+        pickups.place_randomly(self.grid, "exit", 1)
+        pickups.place_randomly(self.grid, "key", 5, original=True)
+        pickups.place_randomly(self.grid, "chest", 5, original=True)
+        pickups.place_randomly(self.grid, "spade", 1, original=True)
+        pickups.place_randomly(self.grid, "trap", 3)
+        pickups.place_all_fruits(self.grid, original=True)
 
-    cmd = input("Command (WASD move, J+WASD Jump, I inventory, H help, Q quit): ").casefold()
+    def score(self):
+        return self.player.get_score(self.required_fruits)
 
-    should_quit, msg, did_move = handle_command(cmd, player, g)
-    if msg:
-        print(msg)
+    def print_status(self):
+        print("--------------------------------------")
+        print(f"Round {self.player.steps_taken + 1}")
+        print(f"You have {self.score()} points.")
+        print(f"Grace moves left: {self.player.grace_moves_left}")
+        print(self.grid)
 
-    if did_move:
-        player.rounds += 1
-        score = player.get_score()
-        print_status(g, player, score)
-        """add new fruit after 25 rounds: Bördig Jord"""
-        if player.rounds % 25 == 0:
-            pickups.place_randomly(g, "pickup")
+    def show_inventory(self):
+        if not self.player.inventory:
+            print("Inventory is empty.")
+            return
 
-    if should_quit:
-        break
+        item_names = ", ".join(item.name for item in self.player.inventory)
+        print(f"Inventory: {item_names}")
+        if self.player.has_fruit_salad(self.required_fruits):
+            print("Fruktsallad is active.")
 
-# Hit kommer vi när while-loopen slutar
-print("Thank you for playing!")
+    def all_original_items_collected(self):
+        for _, _, tile in self.grid.iter_tiles():
+            if isinstance(tile, pickups.Item) and tile.original and tile.counts_for_exit:
+                return False
+        return True
+
+    def try_move(self, dx, dy):
+        steps = max(abs(dx), abs(dy))
+        if steps == 0:
+            return False, "Path blocked."
+
+        step_x = dx // steps
+        step_y = dy // steps
+        messages = []
+        moved = False
+        interrupted = False
+
+        for _ in range(steps):
+            target_x = self.player.pos_x + step_x
+            target_y = self.player.pos_y + step_y
+
+            if not self.grid.is_inside(target_x, target_y):
+                interrupted = True
+                break
+
+            target_tile = self.grid.get(target_x, target_y)
+            if target_tile == self.grid.wall:
+                if self.player.consume_first_by_category("spade") is None:
+                    interrupted = True
+                    break
+                self.grid.clear(target_x, target_y)
+                messages.append("Your spade broke a wall.")
+
+            self.player.move(step_x, step_y)
+            self.player.record_step()
+            moved = True
+
+        if not moved:
+            return False, "Path blocked."
+
+        if interrupted:
+            messages.append("Movement stopped by a wall.")
+
+        final_x = self.player.pos_x
+        final_y = self.player.pos_y
+        final_tile = self.grid.get(final_x, final_y)
+
+        if isinstance(final_tile, pickups.Item):
+            item_message = final_tile.on_land(self, self.player, final_x, final_y)
+            if item_message:
+                messages.append(item_message)
+
+        if not self.won and self.player.steps_taken % 25 == 0:
+            if pickups.place_randomly(self.grid, "fruit", 1):
+                messages.append("Fertile soil spawned a new fruit.")
+
+        if not self.won and self.player.steps_taken % 5 == 0:
+            if pickups.place_randomly(self.grid, "spade", 1):
+                messages.append("A new spade appeared.")
+
+        return True, " ".join(messages) if messages else None
+
+    def handle_command(self, cmd):
+        if cmd in QUIT:
+            return True, None, False
+
+        if len(cmd) == 2 and cmd[0] == "j" and cmd[1] in MOVE:
+            dx, dy = MOVE[cmd[1]]
+            did_move, message = self.try_move(dx * 2, dy * 2)
+            return False, message, did_move
+
+        if cmd in MOVE:
+            dx, dy = MOVE[cmd]
+            did_move, message = self.try_move(dx, dy)
+            return False, message, did_move
+
+        if cmd == "i":
+            self.show_inventory()
+            return False, None, False
+
+        if cmd == "h":
+            print(HELP_TEXT)
+            return False, None, False
+
+        return False, "Unknown command.", False
+
+    def run(self):
+        self.print_status()
+
+        while True:
+            cmd = input(f"Command ({HELP_TEXT}): ").strip().casefold()
+            should_quit, message, did_move = self.handle_command(cmd)
+
+            if message:
+                print(message)
+
+            if did_move:
+                self.print_status()
+
+            if should_quit or self.won:
+                break
+
+        if self.won:
+            print("Thank you for playing. You escaped Fruit Loop!")
+        else:
+            print("Thank you for playing!")
+
+
+def main():
+    Game().run()
+
+
+if __name__ == "__main__":
+    main()
